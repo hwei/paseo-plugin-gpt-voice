@@ -294,6 +294,21 @@ function trimInitialItemsForRetry(items: readonly VoiceHistoryItem[]): VoiceHist
   }));
 }
 
+// `ws` uses Node's https agent rather than undici's dispatcher. Native
+// `proxyEnv` (Node 24.5+) applies proxy settings during CONNECT (including
+// timeouts on unresponsive proxies) and older Node versions ignore it and
+// connect directly. Pass only proxy variables so NODE_DEBUG=https cannot leak
+// unrelated env vars, and skip creating an agent when no proxy is configured.
+export function sidebandProxyAgent(env: NodeJS.ProcessEnv = process.env): https.Agent | undefined {
+  const proxy = env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY;
+  if (!proxy) return undefined;
+  const proxyEnv = {
+    HTTPS_PROXY: proxy.includes("://") ? proxy : `http://${proxy}`,
+    NO_PROXY: env.no_proxy ?? env.NO_PROXY,
+  };
+  return new https.Agent({ proxyEnv } as https.AgentOptions & { proxyEnv: NodeJS.ProcessEnv });
+}
+
 export function createDirectGptLiveTransport(
   authProvider: AuthProvider,
   transportOptions?: DirectGptLiveTransportOptions,
@@ -374,17 +389,10 @@ export function createDirectGptLiveTransport(
       }
 
       const sidebandUrl = `${SIDEBAND_BASE}${callId}`;
-      // `ws` uses Node's https agent rather than undici's dispatcher. Native
-      // `proxyEnv` (Node 24.5+) applies HTTP(S)_PROXY / NO_PROXY during CONNECT
-      // (including timeouts on unresponsive proxies) and older Node versions
-      // ignore it and connect directly.
-      const proxyAgent = new https.Agent({
-        proxyEnv: process.env,
-      } as https.AgentOptions & { proxyEnv: NodeJS.ProcessEnv });
       const socket = new WsCtor(sidebandUrl, {
         headers: attempt.headers,
         handshakeTimeout: 10_000,
-        agent: proxyAgent,
+        agent: sidebandProxyAgent(),
       });
 
       let closed = false;
